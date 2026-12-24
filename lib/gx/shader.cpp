@@ -2025,11 +2025,11 @@ struct Immediate {{
 var<immediate> imm: Immediate;
 
 fn remaster_eval_col0(c: vec4f) -> vec4f {{
-  let active = ubuf.remaster_demud.x;
-  if (active <= 0.001) {{
+  let is_active = ubuf.remaster_demud.x;
+  if (is_active <= 0.001) {{
     return c;
   }}
-  let strength = clamp(ubuf.remaster_demud.y * active, 0.0, 1.0);
+  let strength = clamp(ubuf.remaster_demud.y * is_active, 0.0, 1.0);
   let lift = ubuf.remaster_demud.z;
   let desat_olive = clamp(ubuf.remaster_demud.w, 0.0, 1.0);
   var rgb = c.rgb;
@@ -2046,9 +2046,9 @@ fn remaster_eval_col0(c: vec4f) -> vec4f {{
 }}
 
 fn remaster_hemi_bounce(nrm_vs: vec3f) -> vec3f {{
-  let active = ubuf.remaster_demud.x;
-  let sky_w = ubuf.remaster_hemi_sky.w * active;
-  let gnd_w = ubuf.remaster_hemi_ground.w * active;
+  let is_active = ubuf.remaster_demud.x;
+  let sky_w = ubuf.remaster_hemi_sky.w * is_active;
+  let gnd_w = ubuf.remaster_hemi_ground.w * is_active;
   if (sky_w + gnd_w <= 0.001) {{
     return vec3f(0.0);
   }}
