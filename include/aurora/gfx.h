@@ -33,6 +33,19 @@ float aurora_get_fps();
 
 void aurora_enable_vsync(bool enabled);
 
+typedef struct {
+  /* x = active [0..1], y = col0_demud_strength, z = col0_lift, w = col0_desat_olive */
+  float demud[4];
+  /* xyz = sky hemisphere tint, w = sky_strength */
+  float hemi_sky[4];
+  /* xyz = ground bounce tint, w = ground_strength */
+  float hemi_ground[4];
+  /* xyz = view-space world-up direction (normalized), w = col0_warm_bias */
+  float world_up[4];
+} AuroraRemasterParams;
+
+void aurora_set_remaster_params(const AuroraRemasterParams* params);
+
 #ifdef __cplusplus
 }
 #endif

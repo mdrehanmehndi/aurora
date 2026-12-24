@@ -794,6 +794,9 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
     } else {
       ambSrc = vtx_attr(config, static_cast<GXAttr>(GX_VA_CLR0 + i));
     }
+    if (i == 0 && !alpha) {
+      ambSrc = fmt::format("remaster_eval_col0({})", ambSrc);
+    }
   } else if (cc.ambSrc == GX_SRC_REG) {
     ambSrc = fmt::format("ubuf.cc{0}{1}_amb", i, alpha ? "a"sv : ""sv);
   }
@@ -802,6 +805,9 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
       matSrc = fmt::format("in.clr{}", i);
     } else {
       matSrc = vtx_attr(config, static_cast<GXAttr>(GX_VA_CLR0 + i));
+    }
+    if (i == 0 && !alpha) {
+      matSrc = fmt::format("remaster_eval_col0({})", matSrc);
     }
   } else if (cc.matSrc == GX_SRC_REG) {
     matSrc = fmt::format("ubuf.cc{0}{1}_mat", i, alpha ? "a"sv : ""sv);
@@ -847,6 +853,11 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
       lightDiffFn = "max(0.0, dot(ldir, mv_nrm))"sv;
     }
   }
+  const std::string hemiAdd =
+      (i == 0 && !alpha)
+          ? fmt::format("\n      lighting = lighting + vec4f(remaster_hemi_bounce({}), 0.0);",
+                        UsePerPixelLighting ? "in.mv_nrm"sv : "mv_nrm"sv)
+          : std::string{};
   return fmt::format(R"""(
     {{
       var lighting = {5};
@@ -860,11 +871,11 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
           var attn: f32;{2}
           var diff = {3};
           lighting = lighting + (attn * diff * light.color);
-      }}
+      }}{10}
       {7}{8} = ({4} * clamp(lighting, vec4f(0.0), vec4f(1.0))){8};
     }})""",
                      i, GX::MaxLights, lightAttnFn, lightDiffFn, matSrc, ambSrc, posVar, outVar, swizzle,
-                     alpha ? "a"sv : ""sv);
+                     alpha ? "a"sv : ""sv, hemiAdd);
 }
 
 absl::flat_hash_set<gfx::ShaderRef> s_seenShaders;
@@ -2013,9 +2024,47 @@ struct Immediate {{
 }};
 var<immediate> imm: Immediate;
 
+fn remaster_eval_col0(c: vec4f) -> vec4f {{
+  let active = ubuf.remaster_demud.x;
+  if (active <= 0.001) {{
+    return c;
+  }}
+  let strength = clamp(ubuf.remaster_demud.y * active, 0.0, 1.0);
+  let lift = ubuf.remaster_demud.z;
+  let desat_olive = clamp(ubuf.remaster_demud.w, 0.0, 1.0);
+  var rgb = c.rgb;
+  rgb = rgb + (vec3f(1.0) - rgb) * (lift * strength);
+  let luma = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
+  let olive_bias = clamp((0.5 * (rgb.r + rgb.g) - rgb.b) * 2.5, 0.0, 1.0);
+  let mid_mask = clamp(1.2 - abs(luma - 0.35) * 1.6, 0.0, 1.0);
+  let mud_w = olive_bias * mid_mask * desat_olive * strength;
+  let clean_target = mix(vec3f(luma), vec3f(luma) * vec3f(1.02, 1.00, 0.98), 0.5);
+  rgb = mix(rgb, clean_target, mud_w * 0.65);
+  let warm = ubuf.remaster_world_up.w * strength;
+  rgb = rgb * mix(vec3f(1.0), vec3f(1.04, 1.01, 0.99), warm);
+  return vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), c.a);
+}}
+
+fn remaster_hemi_bounce(nrm_vs: vec3f) -> vec3f {{
+  let active = ubuf.remaster_demud.x;
+  let sky_w = ubuf.remaster_hemi_sky.w * active;
+  let gnd_w = ubuf.remaster_hemi_ground.w * active;
+  if (sky_w + gnd_w <= 0.001) {{
+    return vec3f(0.0);
+  }}
+  let n_len2 = dot(nrm_vs, nrm_vs);
+  let n = select(ubuf.remaster_world_up.xyz, nrm_vs * inverseSqrt(max(n_len2, 1e-10)), n_len2 > 1e-10);
+  let up_dot = clamp(dot(n, ubuf.remaster_world_up.xyz) * 0.5 + 0.5, 0.0, 1.0);
+  return mix(ubuf.remaster_hemi_ground.rgb * gnd_w, ubuf.remaster_hemi_sky.rgb * sky_w, up_dot);
+}}
+
 struct Uniform {{
     render_viewport_size: vec2f,
-    logical_viewport_size: vec2f,{0}
+    logical_viewport_size: vec2f,
+    remaster_demud: vec4f,
+    remaster_hemi_sky: vec4f,
+    remaster_hemi_ground: vec4f,
+    remaster_world_up: vec4f,{0}
 }};
 @group(0) @binding(0)
 var<storage, read> vbuf: array<u32>;

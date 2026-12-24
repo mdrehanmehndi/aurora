@@ -66,7 +66,7 @@ constexpr u32 MaxIndTexMtxs = 3;
 constexpr u32 MaxVtxFmt = GX_MAX_VTXFMT;
 constexpr u32 MaxPnMtx = (GX_PNMTX9 / 3) + 1;
 constexpr u32 MaxIndexAttr = 12; // VA_POS -> VA_TEX7
-constexpr u32 MaxUniformSize = 3840;
+constexpr u32 MaxUniformSize = 4096;
 constexpr u32 XfRegCount = 0x58; // 0x1000-0x1057
 
 enum DirtyFlag : u8 {
@@ -414,6 +414,17 @@ struct GXState {
   u16 lastVtxSize = 0;
   GXVtxFmt lastVtxFmt = GX_MAX_VTXFMT;
   u8 dirty = DirtyAll;
+
+  // Runtime stylized-realism remaster uniforms (zero shader permutations)
+  struct RemasterParams {
+    Vec4<f32> demud{0.f, 0.f, 0.f, 0.f};
+    Vec4<f32> hemiSky{0.f, 0.f, 0.f, 0.f};
+    Vec4<f32> hemiGround{0.f, 0.f, 0.f, 0.f};
+    Vec4<f32> worldUp{0.f, 1.f, 0.f, 0.f};
+    bool operator==(const RemasterParams& rhs) const noexcept {
+      return memcmp(this, &rhs, sizeof(*this)) == 0;
+    }
+  } remaster;
 
   // Shadow registers
   std::array<u32, 0x100> bpRegCache = [] {

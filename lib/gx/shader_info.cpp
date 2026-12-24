@@ -219,8 +219,8 @@ ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
   ZoneScoped;
 
   ShaderInfo info{
-      // render/logical viewport size, proj
-      .uniformSize = 8 + 8 + 64,
+      // render/logical viewport size (16), remaster params (64), proj (64)
+      .uniformSize = 8 + 8 + 64 + 64,
   };
 
   if (config.lineMode != 0) {
@@ -376,6 +376,10 @@ static void fill_uniform(ByteBuffer& buf, const ShaderInfo& info) noexcept {
   buf.append<f32>(g_gxState.renderViewport.height);
   buf.append<f32>(g_gxState.logicalViewport.width);
   buf.append<f32>(g_gxState.logicalViewport.height);
+  buf.append(g_gxState.remaster.demud);
+  buf.append(g_gxState.remaster.hemiSky);
+  buf.append(g_gxState.remaster.hemiGround);
+  buf.append(g_gxState.remaster.worldUp);
   if (info.lineMode != 0) {
     if (info.lineMode == 3) { // GX_POINTS
       buf.append<f32>(static_cast<f32>(g_gxState.pointSize) / 6.f);

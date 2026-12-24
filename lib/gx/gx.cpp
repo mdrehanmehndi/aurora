@@ -1,5 +1,7 @@
 #include "gx.hpp"
 
+#include <aurora/gfx.h>
+
 #include "pipeline.hpp"
 #include "texture.hpp"
 #include "../dolphin/vi/vi_internal.hpp"
@@ -626,3 +628,19 @@ void shutdown() noexcept {
   texture::shutdown();
 }
 } // namespace aurora::gx
+
+extern "C" void aurora_set_remaster_params(const AuroraRemasterParams* params) {
+  if (params == nullptr) {
+    return;
+  }
+  aurora::gx::GXState::RemasterParams next{
+      .demud{params->demud[0], params->demud[1], params->demud[2], params->demud[3]},
+      .hemiSky{params->hemi_sky[0], params->hemi_sky[1], params->hemi_sky[2], params->hemi_sky[3]},
+      .hemiGround{params->hemi_ground[0], params->hemi_ground[1], params->hemi_ground[2], params->hemi_ground[3]},
+      .worldUp{params->world_up[0], params->world_up[1], params->world_up[2], params->world_up[3]},
+  };
+  if (!(aurora::gx::g_gxState.remaster == next)) {
+    aurora::gx::g_gxState.remaster = next;
+    aurora::gx::g_gxState.dirty |= aurora::gx::DirtyUniform;
+  }
+}
