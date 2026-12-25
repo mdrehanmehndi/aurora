@@ -132,6 +132,8 @@ void unregister_encoder_task_type(EncoderTaskId type) noexcept;
 /// (with a warning) outside an active render pass or while an offscreen pass
 /// is open.
 bool push_encoder_task(EncoderTaskId type, const void* payload, size_t payloadSize);
+bool push_remaster_shadow_pass(const float viewToLightClip[16]);
+wgpu::TextureView remaster_shadow_map_view() noexcept;
 
 /// Append transient data to the shared per-frame streaming buffers. Returned
 /// ranges are valid for the current frame only. Returns an empty Range (with a

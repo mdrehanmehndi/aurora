@@ -252,6 +252,7 @@ FrameOp capture_frame_op(FramePacket& frame, FrameOpType type, uint32_t index) {
                          : nullptr,
       .encoderTask =
           type == FrameOpType::EncoderTask && index < frame.encoderTasks.size() ? &frame.encoderTasks[index] : nullptr,
+      .shadowPass = type == FrameOpType::RemasterShadowPass && index < frame.shadowPasses.size() ? &frame.shadowPasses[index] : nullptr,
       .highWater = current_high_water(frame),
   };
   op.textureUploads.reserve(op.highWater.textureUploadCount);
@@ -568,6 +569,7 @@ void begin_recording(FramePacket& packet, size_t frameSlot) {
   }
   g_recorder.packet = &packet;
   g_recorder.frameSlot = frameSlot;
+  current_frame_packet().shadowPasses.clear();
   g_passSnapshotPools[frameSlot].used = 0;
   g_recorder.drawCallCount = 0;
   g_recorder.mergedDrawCallCount = 0;
@@ -618,6 +620,7 @@ RecordedFrame end_recording() {
 }
 
 void shutdown_recording() {
+  shutdown_remaster_shadow_resources();
   for (auto& pool : g_passSnapshotPools) {
     pool = {};
   }
@@ -1130,6 +1133,38 @@ bool push_encoder_task(EncoderTaskId type, const void* payload, size_t payloadSi
   resume_efb_pass_loading(prevPass);
   return true;
 }
+
+namespace detail {
+bool is_gx_draw_command(const void* encoderFn) noexcept {
+  return encoderFn == reinterpret_cast<const void*>(&encode_draw<gx::render, gx::DrawData>);
+}
+} // namespace detail
+
+bool push_remaster_shadow_pass(const float viewToLightClip[16]) {
+  if (viewToLightClip == nullptr) {
+    return false;
+  }
+  gx::fifo::drain();
+  if (!g_recorder.active() || g_recorder.currentRenderPass == UINT32_MAX || g_recorder.inOffscreen) {
+    return false;
+  }
+  auto& frame = current_frame_packet();
+  auto& prevPass = current_render_passes()[g_recorder.currentRenderPass];
+  prevPass.discardable = !prevPass.has_consumer() && !prevPass.has_content();
+  enqueue_pass(frame, g_recorder.currentRenderPass);
+
+  const auto spIdx = static_cast<uint32_t>(frame.shadowPasses.size());
+  auto& sp = frame.shadowPasses.emplace_back();
+  std::memcpy(sp.viewToLightClip.data(), viewToLightClip, sizeof(sp.viewToLightClip));
+  sp.maxOpIndex = static_cast<uint32_t>(frame.ops.size());
+  const auto opIndex = static_cast<uint32_t>(frame.ops.size());
+  frame.ops.emplace_back(capture_frame_op(frame, FrameOpType::RemasterShadowPass, spIdx));
+  enqueue_op(frame, opIndex);
+
+  resume_efb_pass_loading(prevPass);
+  return true;
+}
+
 
 template <>
 void push_draw_command(gx::DrawData data) {

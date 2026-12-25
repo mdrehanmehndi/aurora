@@ -549,6 +549,10 @@ struct BindGroupRanges {
   std::array<gfx::Range, MaxIndexAttr> vaRanges{};
 };
 void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXVtxFmt fmt) noexcept;
+wgpu::BindGroupLayout shadow_bind_group_layout() noexcept;
+wgpu::ShaderModule build_shadow_shader(const ShaderConfig& config) noexcept;
+wgpu::RenderPipeline build_shadow_pipeline(const PipelineConfig& config, wgpu::ShaderModule shader,
+                                           const char* label) noexcept;
 wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout,
                                     const PipelineOptions& options, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
                                     wgpu::ShaderModule shader, const char* label) noexcept;

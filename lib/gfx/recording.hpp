@@ -17,6 +17,8 @@ struct RecordedFrame {
 void begin_recording(FramePacket& packet, size_t frameSlot);
 RecordedFrame end_recording();
 void shutdown_recording();
+void shutdown_remaster_shadow_resources() noexcept;
+bool is_gx_draw_command(const void* encoderFn) noexcept;
 void increment_merged_draw_count() noexcept;
 
 namespace testing {

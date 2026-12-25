@@ -43,6 +43,8 @@ absl::flat_hash_map<u32, std::pair<wgpu::BindGroupLayout, wgpu::BindGroupLayout>
 wgpu::BindGroupLayout sTextureBindGroupLayout;
 wgpu::BindGroupLayout sSamplerBindGroupLayout;
 wgpu::PipelineLayout sPipelineLayout;
+wgpu::BindGroupLayout sShadowBindGroupLayout;
+wgpu::PipelineLayout sShadowPipelineLayout;
 
 std::atomic<int> sPendingViewportPolicy{-1};
 
@@ -328,6 +330,47 @@ void set_render_scissor(const gfx::ClipRect& scissor) noexcept {
 
 const gfx::TextureBind& get_texture(GXTexMapID id) noexcept { return g_gxState.textures[static_cast<size_t>(id)]; }
 
+wgpu::BindGroupLayout shadow_bind_group_layout() noexcept { return sShadowBindGroupLayout; }
+
+wgpu::RenderPipeline build_shadow_pipeline(const PipelineConfig& config, wgpu::ShaderModule shader,
+                                           const char* label) noexcept {
+  ZoneScoped;
+  if (!sShadowPipelineLayout || !shader) {
+    return {};
+  }
+  const wgpu::DepthStencilState depthStencil{
+      .format = wgpu::TextureFormat::Depth32Float,
+      .depthWriteEnabled = true,
+      .depthCompare = wgpu::CompareFunction::LessEqual,
+      .depthBias = 2,
+      .depthBiasSlopeScale = 1.5f,
+      .depthBiasClamp = 0.0f,
+  };
+  const wgpu::FragmentState fragmentState{
+      .module = shader,
+      .entryPoint = "fs_main",
+      .targetCount = 0,
+      .targets = nullptr,
+  };
+  const bool hasAlphaTest = static_cast<bool>(config.shaderConfig.alphaCompare);
+  const wgpu::RenderPipelineDescriptor descriptor{
+      .label = label,
+      .layout = sShadowPipelineLayout,
+      .vertex =
+          {
+              .module = shader,
+              .entryPoint = "vs_main",
+              .bufferCount = 0,
+              .buffers = nullptr,
+          },
+      .primitive = to_primitive_state(config.cullMode),
+      .depthStencil = &depthStencil,
+      .multisample = wgpu::MultisampleState{.count = 1},
+      .fragment = hasAlphaTest ? &fragmentState : nullptr,
+  };
+  return g_device.CreateRenderPipeline(&descriptor);
+}
+
 wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout,
                                     const PipelineOptions& options, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
                                     wgpu::ShaderModule shader, const char* label) noexcept {
@@ -607,6 +650,29 @@ void initialize() noexcept {
         .immediateSize = sizeof(DrawImmediateData),
     };
     sPipelineLayout = g_device.CreatePipelineLayout(&desc);
+  {
+    const wgpu::BindGroupLayoutEntry shadowEntry{
+        .binding = 0,
+        .visibility = wgpu::ShaderStage::Vertex,
+        .buffer = {.type = wgpu::BufferBindingType::Uniform},
+    };
+    const wgpu::BindGroupLayoutDescriptor shadowBglDesc{
+        .label = "GX Shadow Bind Group Layout",
+        .entryCount = 1,
+        .entries = &shadowEntry,
+    };
+    sShadowBindGroupLayout = g_device.CreateBindGroupLayout(&shadowBglDesc);
+    const std::array shadowBindGroupLayouts{gfx::detail::resources().staticBindGroupLayout,
+        gfx::detail::resources().uniformBindGroupLayout,
+        sTextureBindGroupLayout, sShadowBindGroupLayout};
+    const wgpu::PipelineLayoutDescriptor shadowLayoutDesc{
+        .label = "GX Shadow Pipeline Layout",
+        .bindGroupLayoutCount = shadowBindGroupLayouts.size(),
+        .bindGroupLayouts = shadowBindGroupLayouts.data(),
+      .immediateSize = sizeof(DrawImmediateData),
+    };
+    sShadowPipelineLayout = g_device.CreatePipelineLayout(&shadowLayoutDesc);
+  }
   }
 }
 
@@ -614,6 +680,8 @@ void shutdown() noexcept {
   // TODO we should probably store this all in g_state.gx instead
   sSamplerBindGroupLayout = {};
   sTextureBindGroupLayout = {};
+  sShadowPipelineLayout = {};
+  sShadowBindGroupLayout = {};
   {
     std::lock_guard lock{sBindGroupLayoutMutex};
     sUniformBindGroupLayouts.clear();

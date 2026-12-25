@@ -25,6 +25,7 @@ enum class ShaderType : uint8_t {
 struct CompiledPipeline {
   wgpu::RenderPipeline main;
   wgpu::RenderPipeline prepass;
+  wgpu::RenderPipeline shadow;
 
   [[nodiscard]] uint32_t pipeline_count() const {
     return static_cast<uint32_t>(static_cast<bool>(main)) + static_cast<uint32_t>(static_cast<bool>(prepass));

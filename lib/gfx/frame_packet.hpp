@@ -166,10 +166,16 @@ struct EncoderTask {
   uint32_t payloadSize = 0;
 };
 
+struct RemasterShadowPass {
+  std::array<float, 16> viewToLightClip{};
+  uint32_t maxOpIndex = 0;
+};
+
 enum class FrameOpType : uint8_t {
   RenderPass,
   TextureCopy,
   EncoderTask,
+  RemasterShadowPass,
 };
 
 struct FrameOp {
@@ -178,6 +184,7 @@ struct FrameOp {
   RenderPass* renderPass = nullptr;
   TextureCopy* textureCopy = nullptr;
   EncoderTask* encoderTask = nullptr;
+  RemasterShadowPass* shadowPass = nullptr;
   StagingHighWater highWater;
   std::vector<const TextureUpload*> textureUploads;
 };
@@ -188,6 +195,7 @@ struct FramePacket {
   RenderPassList renderPasses;
   std::deque<TextureCopy> textureCopies;
   std::deque<EncoderTask> encoderTasks;
+  std::deque<RemasterShadowPass> shadowPasses;
   std::deque<FrameOp> ops;
   std::deque<TextureUpload> textureUploads;
 #ifdef AURORA_GFX_DEBUG_GROUPS

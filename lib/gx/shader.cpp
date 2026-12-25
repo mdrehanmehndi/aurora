@@ -882,7 +882,7 @@ absl::flat_hash_set<gfx::ShaderRef> s_seenShaders;
 } // namespace
 
 std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlphaMode,
-                                uint32_t normalAttachment) noexcept {
+                                uint32_t normalAttachment, bool shadowPass = false) noexcept {
   ZoneScoped;
   const auto hash = xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config)));
   const auto info = build_shader_info(config);
@@ -1036,10 +1036,21 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
   }
 
   if (config.lineMode == 0) {
-    vtxXfrAttrsPre += fmt::format(
-        "\n    let mv_pos = vec4f({}, 1.0) * ubuf.postex_mtx[in_pnmtxidx];"
-        "\n    out.pos = vec4f(mv_pos, 1.0) * ubuf.proj;",
-        vtx_attr(config, GX_VA_POS));
+    if (shadowPass) {
+      vtxXfrAttrsPre += fmt::format(
+          "\n    let mv_pos = vec4f({}, 1.0) * ubuf.postex_mtx[in_pnmtxidx];"
+          "\n    if (abs(ubuf.proj[3].w) > 0.5) {{"
+          "\n        out.pos = vec4f(2.0, 2.0, 2.0, 1.0);"
+          "\n    }} else {{"
+          "\n        out.pos = shadow_u.view_to_light_clip * vec4f(mv_pos, 1.0);"
+          "\n    }}",
+          vtx_attr(config, GX_VA_POS));
+    } else {
+      vtxXfrAttrsPre += fmt::format(
+          "\n    let mv_pos = vec4f({}, 1.0) * ubuf.postex_mtx[in_pnmtxidx];"
+          "\n    out.pos = vec4f(mv_pos, 1.0) * ubuf.proj;",
+          vtx_attr(config, GX_VA_POS));
+    }
   } else if (config.lineMode == 3) {
     // GX_POINTS: expand single vertex to axis-aligned screen-space square
     vtxXfrAttrsPre +=
@@ -1551,6 +1562,7 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
         "}";
     uniBufAttrs += "\n    fog: Fog,";
 
+    if (!shadowPass) {
     const std::string_view fogDepth = UseReversedZ ? "(1.0 - in.pos.z)" : "in.pos.z";
     if ((config.fogType & 0x08) != 0) {
       fragmentFn += fmt::format("\n    // Orthographic fog\n    var fogBase = ubuf.fog.a * {};", fogDepth);
@@ -1588,6 +1600,7 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
       break;
     }
     fragmentFn += "\n    prev = vec4f(mix(prev.rgb, ubuf.fog.color.rgb, clamp(fogZ, 0.0, 1.0)), prev.a);";
+    }
   }
   uniBufAttrs += fmt::format("\n    texcoord_scale: array<vec4f, {}>,", MaxTexCoord);
   if (info.usedIndTexMtxs.any()) {
@@ -1650,6 +1663,17 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     fragmentFn += "\n    prev.a = 1.0;";
   }
 
+  if (shadowPass) {
+    uniformPre +=
+        "\n"
+        "struct ShadowUniform {\n"
+        "    view_to_light_clip: mat4x4f,\n"
+        "    params: vec4f,\n"
+        "};";
+    texBindings +=
+        "\n@group(3) @binding(0)\n"
+        "var<uniform> shadow_u: ShadowUniform;";
+  }
   std::string fragmentOutput;
   std::string_view fragmentOutputType = "@location(0) vec4f"sv;
   std::string fragmentReturn = "\n    return prev;"s;
@@ -1683,6 +1707,18 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     fragmentReturn = "\n    return FragmentOutput(vec4f(prev.rgb, 1.0), prev);";
   }
 
+  if (shadowPass) {
+    fragmentOutput.clear();
+    fragmentOutputType = ""sv;
+    fragmentReturn.clear();
+    if (!config.alphaCompare) {
+      fragmentFnPre.clear();
+      fragmentFn.clear();
+    }
+  }
+  const std::string fragmentSig = shadowPass
+      ? std::string{}
+      : fmt::format(" -> {}", fragmentOutputType);
   auto shaderSource =
       fmt::format(R"""(
 fn bswap32(v: u32, le: bool) -> u32 {{
@@ -2087,11 +2123,11 @@ fn vs_main(
 
 {9}
 @fragment
-fn fs_main(in: VertexOutput) -> {10} {{{6}{5}{11}
+fn fs_main(in: VertexOutput){10} {{{6}{5}{11}
 }}
 )""",
                   uniBufAttrs, texBindings, vtxOutAttrs, vtxInAttrs, vtxXfrAttrs, fragmentFn, fragmentFnPre,
-                  vtxXfrAttrsPre, uniformPre, fragmentOutput, fragmentOutputType, fragmentReturn);
+                  vtxXfrAttrsPre, uniformPre, fragmentOutput, fragmentSig, fragmentReturn);
   if (dstAlphaMode == DstAlphaMode::DualSource) {
     shaderSource.insert(0, "enable dual_source_blending;\n");
   }
@@ -2116,6 +2152,20 @@ wgpu::ShaderModule build_shader(const ShaderConfig& config, const gfx::RenderTar
   wgpu::ShaderSourceWGSL wgslDescriptor{};
   wgslDescriptor.code = shaderSource.c_str();
   const auto label = fmt::format("GX Shader {:x}", hash);
+  const auto shaderDescriptor = wgpu::ShaderModuleDescriptor{
+      .nextInChain = &wgslDescriptor,
+      .label = label.c_str(),
+  };
+  return webgpu::g_device.CreateShaderModule(&shaderDescriptor);
+}
+
+wgpu::ShaderModule build_shadow_shader(const ShaderConfig& config) noexcept {
+  ZoneScoped;
+  const auto shaderSource = build_shader_source(config, DstAlphaMode::None, UINT32_MAX, true);
+  const auto hash = xxh3_hash(true, xxh3_hash(config));
+  wgpu::ShaderSourceWGSL wgslDescriptor{};
+  wgslDescriptor.code = shaderSource.c_str();
+  const auto label = fmt::format("GX Shadow Shader {:x}", hash);
   const auto shaderDescriptor = wgpu::ShaderModuleDescriptor{
       .nextInChain = &wgslDescriptor,
       .label = label.c_str(),

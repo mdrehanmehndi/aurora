@@ -54,6 +54,13 @@ gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::R
   if (!pipeline.main) {
     return {};
   }
+  if (config.depthCompare && config.depthUpdate && config.shaderConfig.lineMode == 0 &&
+      config.shaderConfig.attrs[GX_VA_POS].attrType != GX_NONE &&
+      layout.depthStencilFormat != wgpu::TextureFormat::Undefined) {
+    const auto shMod = build_shadow_shader(config.shaderConfig);
+    const auto shLabel = fmt::format("GX Shadow Pipeline {:x}", hash);
+    pipeline.shadow = build_shadow_pipeline(config, shMod, shLabel.c_str());
+  }
   return pipeline;
 }
 
@@ -89,4 +96,25 @@ void render(const DrawData& data, const wgpu::RenderPassEncoder& pass) {
   draw();
 }
 
+
+void render_shadow(const DrawData& data, const wgpu::RenderPassEncoder& pass) {
+  gfx::CompiledPipeline pipeline;
+  if (!gfx::get_pipeline(data.pipeline, pipeline) || !pipeline.shadow) {
+    return;
+  }
+  const auto& resources = gfx::detail::resources();
+  pass.SetImmediates(0, &data.immediateData, sizeof(data.immediateData));
+  const std::array offsets{data.uniformRange.offset};
+  pass.SetBindGroup(1, resources.uniformBindGroup, offsets.size(), offsets.data());
+  if (data.bindGroups.textureBindGroup) {
+    pass.SetBindGroup(2, gfx::find_bind_group(data.bindGroups.textureBindGroup));
+  }
+  pass.SetIndexBuffer(resources.indexBuffer, wgpu::IndexFormat::Uint16, data.idxRange.offset, data.idxRange.size);
+  gfx::bind_pipeline(pipeline.shadow, pass);
+  if (data.indexCount == 0) {
+    pass.Draw(data.vtxCount, data.instanceCount);
+  } else {
+    pass.DrawIndexed(data.indexCount, data.instanceCount);
+  }
+}
 } // namespace aurora::gx

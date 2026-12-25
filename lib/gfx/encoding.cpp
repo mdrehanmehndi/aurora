@@ -1,4 +1,5 @@
 #include "encoding.hpp"
+#include "recording.hpp"
 
 #include "frame.hpp"
 
@@ -19,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,6 +35,123 @@ using webgpu::g_queue;
 namespace {
 constexpr Module Log{"aurora::gfx"};
 WGPURenderPipeline g_currentPipeline = nullptr;
+
+struct RemasterShadowGpu {
+  wgpu::Texture texture;
+  wgpu::TextureView view;
+  wgpu::Buffer uniformBuf;
+  wgpu::BindGroup bindGroup;
+  uint32_t size = 2048;
+  bool valid = false;
+};
+RemasterShadowGpu g_remasterShadow;
+
+struct RemasterShadowUniform {
+  float viewToLightClip[16];
+  float params[4];
+};
+
+bool ensure_remaster_shadow_gpu() {
+  if (g_remasterShadow.valid && g_remasterShadow.view && g_remasterShadow.bindGroup) {
+    return true;
+  }
+  auto bgl = gx::shadow_bind_group_layout();
+  if (!g_device || !bgl) {
+    return false;
+  }
+  const wgpu::TextureDescriptor td{
+      .label = "Remaster World Shadow Map 2048",
+      .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+      .dimension = wgpu::TextureDimension::e2D,
+      .size = {g_remasterShadow.size, g_remasterShadow.size, 1},
+      .format = wgpu::TextureFormat::Depth32Float,
+      .mipLevelCount = 1,
+      .sampleCount = 1,
+  };
+  g_remasterShadow.texture = g_device.CreateTexture(&td);
+  g_remasterShadow.view = g_remasterShadow.texture.CreateView();
+
+  const wgpu::BufferDescriptor bd{
+      .label = "Remaster Shadow Uniform",
+      .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
+      .size = sizeof(RemasterShadowUniform),
+  };
+  g_remasterShadow.uniformBuf = g_device.CreateBuffer(&bd);
+
+  const wgpu::BindGroupEntry bge{
+      .binding = 0,
+      .buffer = g_remasterShadow.uniformBuf,
+      .offset = 0,
+      .size = sizeof(RemasterShadowUniform),
+  };
+  const wgpu::BindGroupDescriptor bgd{
+      .label = "Remaster Shadow BindGroup",
+      .layout = bgl,
+      .entryCount = 1,
+      .entries = &bge,
+  };
+  g_remasterShadow.bindGroup = g_device.CreateBindGroup(&bgd);
+  g_remasterShadow.valid = true;
+  return true;
+}
+
+void execute_remaster_shadow_pass(wgpu::CommandEncoder& cmd, FramePacket& frame, const RemasterShadowPass& sp) {
+  ZoneScoped;
+  if (!ensure_remaster_shadow_gpu()) {
+    return;
+  }
+  RemasterShadowUniform su{};
+  std::memcpy(su.viewToLightClip, sp.viewToLightClip.data(), sizeof(su.viewToLightClip));
+  su.params[0] = 1.0f;
+  g_queue.WriteBuffer(g_remasterShadow.uniformBuf, 0, &su, sizeof(su));
+
+  const wgpu::RenderPassDepthStencilAttachment dsa{
+      .view = g_remasterShadow.view,
+      .depthLoadOp = wgpu::LoadOp::Clear,
+      .depthStoreOp = wgpu::StoreOp::Store,
+      .depthClearValue = 1.0f,
+  };
+  const wgpu::RenderPassDescriptor rpd{
+      .label = "Remaster World Shadow Map Pass",
+      .colorAttachmentCount = 0,
+      .colorAttachments = nullptr,
+      .depthStencilAttachment = &dsa,
+  };
+  auto pass = cmd.BeginRenderPass(&rpd);
+  pass.SetViewport(0.0f, 0.0f, static_cast<float>(g_remasterShadow.size),
+                   static_cast<float>(g_remasterShadow.size), 0.0f, 1.0f);
+  pass.SetScissorRect(0, 0, g_remasterShadow.size, g_remasterShadow.size);
+  g_currentPipeline = nullptr;
+  pass.SetBindGroup(0, resources().staticBindGroup);
+  pass.SetBindGroup(2, gx::g_emptyTextureBindGroup);
+  pass.SetBindGroup(3, g_remasterShadow.bindGroup);
+
+  const auto efbDepthRaw = webgpu::g_depthBuffer.view.Get();
+  const size_t opLimit = std::min<size_t>(sp.maxOpIndex, frame.ops.size());
+  for (size_t i = 0; i < opLimit; ++i) {
+    const auto& prevOp = frame.ops[i];
+    if (prevOp.type != FrameOpType::RenderPass || prevOp.renderPass == nullptr) {
+      continue;
+    }
+    auto& rp = *prevOp.renderPass;
+    if (!rp.sealed || rp.discardable || rp.depthStencilView.Get() != efbDepthRaw) {
+      continue;
+    }
+    for (auto& c : rp.commands) {
+      if (c.type != CommandType::Draw) {
+        continue;
+      }
+      if (!is_gx_draw_command(reinterpret_cast<const void*>(c.data.draw.encoder))) {
+        continue;
+      }
+      const auto& gxDraw = *std::launder(reinterpret_cast<const gx::DrawData*>(c.data.draw.payload.data()));
+      gx::render_shadow(gxDraw, pass);
+    }
+  }
+  pass.End();
+  g_currentPipeline = nullptr;
+}
+
 
 void apply_viewport(const wgpu::RenderPassEncoder& pass, const Viewport& vp) {
   const float minDepth = gx::UseReversedZ ? 1.f - vp.zfar : vp.znear;
@@ -421,9 +540,21 @@ void encode_op(wgpu::CommandEncoder& cmd, FramePacket& frame, const FrameOp& op)
       execute_encoder_task(cmd, frame, *op.encoderTask);
     }
     break;
+  case FrameOpType::RemasterShadowPass:
+    if (op.shadowPass != nullptr) {
+      execute_remaster_shadow_pass(cmd, frame, *op.shadowPass);
+    }
+    break;
   }
 }
+void shutdown_remaster_shadow_resources() noexcept {
+  g_remasterShadow = {};
+}
 } // namespace detail
+
+wgpu::TextureView remaster_shadow_map_view() noexcept {
+  return g_remasterShadow.valid ? g_remasterShadow.view : wgpu::TextureView{};
+}
 
 void bind_pipeline(const wgpu::RenderPipeline& pipeline, const wgpu::RenderPassEncoder& pass) {
   if (pipeline.Get() == g_currentPipeline) {
