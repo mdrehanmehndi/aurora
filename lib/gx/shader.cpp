@@ -881,8 +881,8 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
 absl::flat_hash_set<gfx::ShaderRef> s_seenShaders;
 } // namespace
 
-std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlphaMode,
-                                uint32_t normalAttachment, bool shadowPass = false) noexcept {
+static std::string build_shader_source_impl(const ShaderConfig& config, DstAlphaMode dstAlphaMode,
+                                            uint32_t normalAttachment, bool shadowPass) noexcept {
   ZoneScoped;
   const auto hash = xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config)));
   const auto info = build_shader_info(config);
@@ -2138,6 +2138,11 @@ fn fs_main(in: VertexOutput){10} {{{6}{5}{11}
   return shaderSource;
 }
 
+std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlphaMode,
+                                uint32_t normalAttachment) noexcept {
+  return build_shader_source_impl(config, dstAlphaMode, normalAttachment, false);
+}
+
 wgpu::ShaderModule build_shader(const ShaderConfig& config, const gfx::RenderTargetLayout& layout,
                                 DstAlphaMode dstAlphaMode) noexcept {
   ZoneScoped;
@@ -2161,7 +2166,7 @@ wgpu::ShaderModule build_shader(const ShaderConfig& config, const gfx::RenderTar
 
 wgpu::ShaderModule build_shadow_shader(const ShaderConfig& config) noexcept {
   ZoneScoped;
-  const auto shaderSource = build_shader_source(config, DstAlphaMode::None, UINT32_MAX, true);
+  const auto shaderSource = build_shader_source_impl(config, DstAlphaMode::None, UINT32_MAX, true);
   const auto hash = xxh3_hash(true, xxh3_hash(config));
   wgpu::ShaderSourceWGSL wgslDescriptor{};
   wgslDescriptor.code = shaderSource.c_str();
